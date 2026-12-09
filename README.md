@@ -37,8 +37,9 @@ powershell -ExecutionPolicy Bypass -File scripts\build-gui.ps1
 # 产物：dist\WxAgentGUI.exe
 ```
 
-> exe 需要能找到项目目录（`.env`、`.venv`、`run.py`）。放在项目根目录或其子目录都可以，
-> 程序会自动向上查找；只有单独拷到别处才会找不到。
+> exe 可以放在任何地方（桌面、U 盘都行）。首次运行若找不到项目目录，会弹窗让
+> 你选一次（选 `F:\work\api` 这种含 `run.py` 和 `.venv` 的文件夹），之后记住。
+> 也可以点控制台里的「选择项目目录」随时改。
 
 ## ⚠️ 先读这一段：风险与边界
 

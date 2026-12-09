@@ -34,6 +34,15 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
 实现：`src/wxagent/gui.py`（Tkinter）+ `envfile.py`（读写 .env）+ `system.py`（进程/微信状态）。
 重新打包：`scripts/build-gui.ps1`。改界面后必须重新打包，exe 不会自动更新。
 
+## 一点八、exe 可以放在任意位置
+
+控制台 exe 不再要求放在项目目录里：启动时按「环境变量 WXAGENT_ROOT →
+项目内运行 → 保存过的路径」解析项目根目录，找不到就弹窗让用户选一次，
+写入 `<exe目录>\wxagent_root.txt` 和 `%APPDATA%/WxAgent/wxagent_root.txt`。
+
+历史坑：exe 被拷到桌面后，`start_gateway()` 会去 `Desktop\.venv\Scripts\pythonw.exe`
+找启动器，报「找不到脚本」。已由上述机制修复。
+
 ## 二、暂停 / 恢复（手动操作微信前必做）
 
 网关每 3 秒会还原被最小化/隐藏的窗口，所以想关窗、切账号、手动点微信之前，

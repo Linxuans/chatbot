@@ -5,14 +5,90 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
+import sys
 from ctypes import wintypes
 from pathlib import Path
 
-from .config import PAUSE_FLAG, PID_FILE, PROJECT_ROOT
+from .config import PROJECT_ROOT
 
+ROOT_CONFIG_NAME = "wxagent_root.txt"
 WECHAT_TITLE = ("微信", "WeChat", "Weixin")
 CREATE_NO_WINDOW = 0x08000000
 DETACHED_PROCESS = 0x00000008
+
+
+def _candidate_dirs() -> list[Path]:
+    """可以放 wxagent_root.txt 的位置：exe/项目同级 + %APPDATA%/WxAgent。"""
+    dirs: list[Path] = []
+    if getattr(sys, "frozen", False):
+        dirs.append(Path(sys.executable).resolve().parent)
+    dirs.append(PROJECT_ROOT)
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        dirs.append(Path(appdata) / "WxAgent")
+    return dirs
+
+
+def _looks_like_project(path: Path) -> bool:
+    return (path / "run.py").is_file() and (path / ".venv").is_dir()
+
+
+def resolve_project_root() -> Path | None:
+    """找到真正的项目目录（含 run.py 和 .venv）。
+
+    优先级：环境变量 WXAGENT_ROOT > 源码/项目内运行 > 保存过的路径。
+    exe 被拷到桌面等位置时，就靠最后一项。
+    """
+    env_root = os.environ.get("WXAGENT_ROOT")
+    if env_root:
+        candidate = Path(env_root)
+        if _looks_like_project(candidate):
+            return candidate
+
+    if _looks_like_project(PROJECT_ROOT):
+        return PROJECT_ROOT
+
+    for folder in _candidate_dirs():
+        config = folder / ROOT_CONFIG_NAME
+        try:
+            saved = Path(config.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            continue
+        if _looks_like_project(saved):
+            return saved
+    return None
+
+
+def set_project_root(path: str | Path) -> bool:
+    """记住项目目录，写到 exe 同级和 %APPDATA%/WxAgent。"""
+    target = Path(path).resolve()
+    if not _looks_like_project(target):
+        return False
+    written = False
+    for folder in _candidate_dirs():
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / ROOT_CONFIG_NAME).write_text(str(target), encoding="utf-8")
+            written = True
+        except OSError:
+            continue
+    return written
+
+
+def _root_or_default() -> Path:
+    return resolve_project_root() or PROJECT_ROOT
+
+
+def _pid_file() -> Path:
+    return _root_or_default() / "data" / "gateway.pid"
+
+
+def _pause_flag() -> Path:
+    return _root_or_default() / "data" / "pause.flag"
+
+
+def _log_file() -> Path:
+    return _root_or_default() / "logs" / "bot.log"
 
 
 def is_alive(pid: int) -> bool:
@@ -47,14 +123,14 @@ def gateway_running() -> bool:
 
 def gateway_pid() -> int | None:
     try:
-        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+        pid = int(_pid_file().read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
     return pid if is_alive(pid) else None
 
 
 def is_paused() -> bool:
-    return PAUSE_FLAG.exists()
+    return _pause_flag().exists()
 
 
 def wechat_state() -> str:
@@ -112,13 +188,17 @@ def start_gateway() -> tuple[bool, str]:
         if pid:
             return True, f"网关已在运行（PID {pid}）"
         return False, "检测到没有 PID 记录的旧网关实例，请先点「停止网关」清理"
-    pythonw = PROJECT_ROOT / ".venv" / "Scripts" / "pythonw.exe"
+    root = resolve_project_root()
+    if root is None:
+        return False, "没找到项目目录（需要包含 run.py 和 .venv），请点「选择项目目录」指定"
+
+    pythonw = root / ".venv" / "Scripts" / "pythonw.exe"
     if not pythonw.is_file():
-        return False, f"找不到 {pythonw}"
+        return False, f"项目目录里缺少启动器：{pythonw}"
 
     subprocess.Popen(
         [str(pythonw), "run.py", "--mode", "uia"],
-        cwd=str(PROJECT_ROOT),
+        cwd=str(root),
         creationflags=DETACHED_PROCESS | CREATE_NO_WINDOW,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -138,7 +218,7 @@ def stop_gateway() -> tuple[bool, str]:
     pid = gateway_pid()
     if not pid:
         try:
-            PID_FILE.unlink()
+            _pid_file().unlink()
         except OSError:
             pass
         if gateway_mutex_held():
@@ -177,25 +257,26 @@ def stop_gateway() -> tuple[bool, str]:
 
     alive = is_alive(pid)
     try:
-        PID_FILE.unlink()
+        _pid_file().unlink()
     except OSError:
         pass
     return (not alive), ("网关已停止" if not alive else "网关仍在运行，请手动结束进程")
 
 
 def set_paused(paused: bool) -> None:
+    flag = _pause_flag()
     if paused:
-        PAUSE_FLAG.parent.mkdir(parents=True, exist_ok=True)
-        PAUSE_FLAG.write_text("paused", encoding="utf-8")
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        flag.write_text("paused", encoding="utf-8")
     else:
         try:
-            PAUSE_FLAG.unlink()
+            flag.unlink()
         except OSError:
             pass
 
 
 def tail_log(lines: int = 200) -> str:
-    path = PROJECT_ROOT / "logs" / "bot.log"
+    path = _log_file()
     if not path.is_file():
         return "(暂无日志)"
     try:

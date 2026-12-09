@@ -9,17 +9,21 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import tkinter as tk
 import traceback
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from . import __version__
 from .config import PROJECT_ROOT
+from pathlib import Path
 from .envfile import EnvFile
 from .system import (
     gateway_pid,
+    resolve_project_root,
+    set_project_root,
     gateway_running,
     is_paused,
     open_path,
@@ -30,8 +34,21 @@ from .system import (
     wechat_state,
 )
 
-ENV_PATH = PROJECT_ROOT / ".env"
-LOG_PATH = PROJECT_ROOT / "logs" / "gui.log"
+def project_root() -> Path:
+    """运行时解析项目目录：exe 被拷到别处时会用保存过的路径。"""
+    return resolve_project_root() or PROJECT_ROOT
+
+
+def env_path() -> Path:
+    return project_root() / ".env"
+
+
+def log_path() -> Path:
+    root = resolve_project_root()
+    if root is not None:
+        return root / "logs" / "gui.log"
+    fallback = os.environ.get("APPDATA") or str(PROJECT_ROOT)
+    return Path(fallback) / "WxAgent" / "gui.log"
 
 
 def _setup_logging() -> logging.Logger:
@@ -39,6 +56,7 @@ def _setup_logging() -> logging.Logger:
 
     所以把日志固定落到 logs/gui.log，并把 stderr 也指向它。
     """
+    LOG_PATH = log_path()
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     if sys.stderr is None:
         sys.stderr = open(LOG_PATH, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
@@ -128,7 +146,8 @@ class App(tk.Tk):
         self.geometry("1120x720")
         self.minsize(1000, 600)
 
-        self.env = EnvFile(ENV_PATH)
+        self.root = project_root()
+        self.env = EnvFile(env_path())
         self.vars: dict[str, tk.Variable] = {}
         self.auto_log = tk.BooleanVar(value=True)
 
@@ -140,11 +159,39 @@ class App(tk.Tk):
         self.refresh_status()
         self.refresh_log()
         self.report_callback_exception = self._on_callback_error
+        self.after(300, self.ensure_project_root)
         self.after(2000, self._tick)
 
     def _on_callback_error(self, exc_type, exc_value, exc_tb) -> None:
         """Tk 回调里的异常不能让界面崩掉，只记日志。"""
         log.error("界面回调异常: %s", "".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
+
+    # ---------------------------------------------------------------- 项目目录
+    def ensure_project_root(self) -> None:
+        """exe 被拷到别处（比如桌面）时，让用户手动指定一次项目目录。"""
+        if resolve_project_root() is not None:
+            return
+        messagebox.showinfo(
+            "需要指定项目目录",
+            "控制台没有找到项目目录。\n\n"
+            "请选择包含 run.py 和 .venv 的文件夹（例如 F:\\work\\api）。\n"
+            "指定一次后会记住，以后无论 exe 放哪都能用。",
+        )
+        self.on_choose_root()
+
+    def on_choose_root(self) -> None:
+        folder = filedialog.askdirectory(title="选择项目目录（包含 run.py 和 .venv）")
+        if not folder:
+            return
+        if not set_project_root(folder):
+            messagebox.showerror("无效目录", "该目录里没有 run.py 或 .venv，请重新选择。")
+            return
+        self.root = project_root()
+        self.env = EnvFile(env_path())
+        self.reload_settings()
+        self.refresh_status()
+        self.set_hint(f"项目目录已设为 {self.root}")
+        log.info("项目目录已设为 %s", self.root)
 
     # ---------------------------------------------------------------- 外观
     def _build_style(self) -> None:
@@ -183,7 +230,7 @@ class App(tk.Tk):
     def _build_statusbar(self) -> None:
         bar = ttk.Frame(self, padding=(PAD * 2, 4))
         bar.pack(fill="x", side="bottom")
-        self.lbl_hint = ttk.Label(bar, text="", style="Status.TLabel")
+        self.lbl_hint = ttk.Label(bar, text=f"项目目录：{self.root}", style="Status.TLabel")
         self.lbl_hint.pack(side="left")
 
     # ---------------------------------------------------------------- 控制页
@@ -201,6 +248,7 @@ class App(tk.Tk):
         self.btn_resume.pack(side="left", padx=6)
         ttk.Button(buttons, text="重启网关", command=self.on_restart, width=12).pack(side="left", padx=6)
         ttk.Button(buttons, text="打开日志文件", command=self.on_open_log, width=14).pack(side="left", padx=6)
+        ttk.Button(buttons, text="选择项目目录", command=self.on_choose_root, width=14).pack(side="left", padx=6)
 
         info = ttk.LabelFrame(parent, text="运行信息", padding=PAD)
         info.pack(fill="x", pady=(0, PAD))
@@ -276,7 +324,8 @@ class App(tk.Tk):
         self.vars[key] = var
 
     def reload_settings(self) -> None:
-        self.env = EnvFile(ENV_PATH)
+        self.root = project_root()
+        self.env = EnvFile(env_path())
         for _group, fields in SCHEMA:
             for key, _label, kind, _options in fields:
                 value = self.env.get(key, "") or DEFAULTS.get(key, "")
@@ -309,6 +358,8 @@ class App(tk.Tk):
             bot_text = "已离线"
         elif paused:
             bot_text = "已暂停"
+        elif wechat != "已登录":
+            bot_text = "等待微信登录"
         else:
             bot_text = "监听中"
 
@@ -350,6 +401,7 @@ class App(tk.Tk):
         if self.auto_log.get():
             self.refresh_log()
         self.report_callback_exception = self._on_callback_error
+        self.after(300, self.ensure_project_root)
         self.after(2000, self._tick)
 
     def _on_callback_error(self, exc_type, exc_value, exc_tb) -> None:
@@ -358,7 +410,7 @@ class App(tk.Tk):
 
     def set_hint(self, text: str) -> None:
         self.lbl_hint.configure(text=text)
-        self.after(7000, lambda: self.lbl_hint.configure(text=f"Ctrl+R 刷新    {ENV_PATH}"))
+        self.after(7000, lambda: self.lbl_hint.configure(text=f"Ctrl+R 刷新    {env_path()}"))
 
     # ---------------------------------------------------------------- 动作
     def on_start(self) -> None:
@@ -390,7 +442,7 @@ class App(tk.Tk):
         self.refresh_status()
 
     def on_open_log(self) -> None:
-        path = PROJECT_ROOT / "logs" / "bot.log"
+        path = project_root() / "logs" / "bot.log"
         if not path.is_file():
             messagebox.showinfo("提示", "日志还没生成")
             return
@@ -438,7 +490,8 @@ class App(tk.Tk):
         except OSError as exc:
             messagebox.showerror("保存失败", str(exc))
             return False
-        self.env = EnvFile(ENV_PATH)
+        self.root = project_root()
+        self.env = EnvFile(env_path())
         self.refresh_status()
         return True
 
